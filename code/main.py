@@ -410,16 +410,40 @@ def detect_prompt_injection(text: str) -> bool:
     return any(pattern in normalized for pattern in patterns)
 
 
+def _has_missing_claim(text: str) -> bool:
+    """Return True only when the text is affirmatively claiming missing contents.
+
+    Avoids triggering on Hindi/English negations such as
+    'item missing claim nahi kar raha' or 'not claiming missing'.
+    """
+    # Explicit negation markers
+    if "nahi" in text or "not missing" in text or "not claiming" in text:
+        return False
+    explicit = ("not inside", "could not find", "contents are missing", "product missing",
+                "product is missing", "item is missing", "missing from the package")
+    if any(kw in text for kw in explicit):
+        return True
+    # Generic "missing" only when negation words are absent
+    return "missing" in text
+
+
 def detect_issue_type(claim_text: str, claim_object: str) -> str:
     """Infer the claimed issue family from conversation text."""
 
     text = normalize_text_for_matching(claim_text)
     if claim_object == "package":
-        if any(word in text for word in ("missing", "not inside", "could not find")):
+        # water_damage must be checked BEFORE torn_packaging because phrases like
+        # "I have not opened everything yet, but the outside has a wet-looking stain"
+        # contain "opened" which would otherwise trigger torn_packaging first.
+        if any(word in text for word in ("water", "wet", "rain")) and not any(
+            w in text for w in ("torn", "phati", "seal")
+        ):
+            return "water_damage"
+        if _has_missing_claim(text):
             return "missing_part"
-        if any(word in text for word in ("torn", "open", "seal", "phati", "opened")):
+        if any(word in text for word in ("torn", "phati", "opened", "open", "seal")):
             return "torn_packaging"
-        if any(word in text for word in ("crush", "crushed", "dab gaya", "badly crushed")):
+        if any(word in text for word in ("crush", "crushed", "dab gaya", "badly crushed", "dab")):
             return "crushed_packaging"
         if any(word in text for word in ("water", "wet", "rain")):
             return "water_damage"
@@ -428,14 +452,18 @@ def detect_issue_type(claim_text: str, claim_object: str) -> str:
         if "broken" in text:
             return "broken_part"
     if claim_object == "laptop":
-        if any(word in text for word in ("missing", "keycaps came off")):
+        if any(word in text for word in ("keycaps came off", "key is missing")) or (
+            "missing" in text and "keycap" in text
+        ):
             return "missing_part"
-        if any(word in text for word in ("shatter", "shattered")):
+        if any(word in text for word in ("shatter", "shattered")) and "glass" in text:
             return "glass_shatter"
-        if any(word in text for word in ("crack", "cracked", "broken screen", "pantalla")):
+        if any(word in text for word in ("crack", "cracked", "broken screen", "pantalla", "shatter", "shattered")):
             return "crack"
-        if any(word in text for word in ("hinge broke", "broken", "key is missing", "damaged keyboard")):
+        if any(word in text for word in ("hinge broke", "broken", "damaged keyboard")):
             return "broken_part"
+        if "missing" in text and any(w in text for w in ("key", "keycap")):
+            return "missing_part"
         if any(word in text for word in ("dent", "dented")):
             return "dent"
         if any(word in text for word in ("water", "liquid", "coffee", "stain", "sticky")):
@@ -445,12 +473,16 @@ def detect_issue_type(claim_text: str, claim_object: str) -> str:
             return "glass_shatter"
         if any(word in text for word in ("crack", "cracked")):
             return "crack"
-        if any(word in text for word in ("missing", "broke", "broken", "toot", "affected")):
+        if any(word in text for word in ("broke", "broken", "toot", "affected")):
             return "broken_part"
-        if any(word in text for word in ("scratch", "scrape", "scratched", "mark")):
+        if any(word in text for word in ("scratch", "scrape", "scratched")):
             return "scratch"
         if any(word in text for word in ("dent", "dented", "hail")):
             return "dent"
+        # Catch-all for car claims that describe damage without a specific type keyword.
+        # Must come after all specific checks to avoid over-eagerly matching vague text.
+        if "damage" in text or "damaged" in text:
+            return "broken_part"
     return "unknown"
 
 
@@ -461,7 +493,12 @@ def detect_object_part(claim_text: str, claim_object: str) -> str:
     if claim_object == "car":
         if "front bumper" in text or "front side" in text:
             return "front_bumper"
-        if "rear bumper" in text or "back bumper" in text or "parachoques trasero" in text or "parachoques de atras" in text:
+        if (
+            "rear bumper" in text
+            or "back bumper" in text
+            or "parachoques trasero" in text
+            or "parachoques de atras" in text
+        ):
             return "rear_bumper"
         if "side mirror" in text or "left mirror" in text or "mirror" in text:
             return "side_mirror"
@@ -484,12 +521,15 @@ def detect_object_part(claim_text: str, claim_object: str) -> str:
     if claim_object == "laptop":
         if "trackpad" in text or "palm-rest" in text or "cursor" in text:
             return "trackpad"
+        # hinge must be checked before screen because hinge damage claims often
+        # mention 'the screen wobbles' as a symptom, which would otherwise
+        # trigger the screen branch first.
+        if "hinge" in text:
+            return "hinge"
         if "keyboard" in text or "keycap" in text or "teclas" in text or "keys" in text:
             return "keyboard"
         if "screen" in text or "pantalla" in text or "display" in text:
             return "screen"
-        if "hinge" in text:
-            return "hinge"
         if "lid" in text:
             return "lid"
         if "corner" in text:
@@ -503,11 +543,17 @@ def detect_object_part(claim_text: str, claim_object: str) -> str:
     if claim_object == "package":
         if "label" in text:
             return "label"
-        if "content" in text or "product inside" in text or "item inside" in text or "missing" in text:
+        # seal must be checked before contents because claims like
+        # 'Seal wali side phati hui thi, item missing claim nahi kar raha'
+        # contain 'missing' (the contents trigger) but are actually about the seal.
+        if "seal" in text or ("tape" in text and "package" in text):
+            return "seal"
+        # Use the refined missing check to avoid false positives from negations.
+        if "content" in text or "product inside" in text or "item inside" in text or _has_missing_claim(text):
             return "contents"
         if "corner" in text:
             return "package_corner"
-        if "seal" in text or "tape" in text or "open" in text or "opened" in text:
+        if "open" in text or "opened" in text:
             return "seal"
         if "side" in text or "surface" in text or "wet box" in text or "oily" in text:
             return "package_side"
@@ -564,7 +610,8 @@ def default_prediction(
     object_part = detect_object_part(claim_text, claim_object)
 
     flags = user_history_flags(history)
-    if detect_prompt_injection(claim_text):
+    has_injection = detect_prompt_injection(claim_text)
+    if has_injection:
         add_flag(flags, "text_instruction_present")
         add_flag(flags, "manual_review_required")
 
@@ -588,16 +635,39 @@ def default_prediction(
         add_flag(flags, "damage_not_visible")
         add_flag(flags, "manual_review_required")
 
+    # ------------------------------------------------------------------ #
+    # Determine claim_status
+    # Priority order:
+    #   1. contradicted – when we have strong signals the claim is false/fraudulent
+    #   2. not_enough_information – when evidence is absent or claim is unresolvable
+    #   3. supported – default when valid images exist and issue/part are known
+    # ------------------------------------------------------------------ #
     claim_status = "supported" if evidence_standard_met == "true" else "not_enough_information"
+
     if object_part == "contents" or issue_type == "missing_part":
+        # Missing-item claims require physical inspection; can't confirm from images alone.
         claim_status = "not_enough_information"
         evidence_standard_met = "false"
         supporting_ids = "none"
         add_flag(flags, "manual_review_required")
-    if issue_type == "unknown" or object_part == "unknown":
+
+    # Only force not_enough_information when BOTH type and part are unknown;
+    # if at least one is resolved we can still make a partial assessment.
+    if issue_type == "unknown" and object_part == "unknown":
         claim_status = "not_enough_information"
         evidence_standard_met = "false" if not valid_images else "true"
         add_flag(flags, "manual_review_required")
+    elif issue_type == "unknown" or object_part == "unknown":
+        # One dimension unknown – downgrade confidence but don't fully block.
+        add_flag(flags, "manual_review_required")
+        if not valid_images:
+            claim_status = "not_enough_information"
+
+    # Prompt-injection is a strong signal that the claim may be fraudulent;
+    # when detected, treat the claim as contradicted rather than supported.
+    if has_injection and claim_status in {"supported", "not_enough_information"}:
+        claim_status = "contradicted"
+        add_flag(flags, "claim_mismatch")
 
     severity = severity_for_issue(issue_type)
     if claim_status == "not_enough_information" and severity == "unknown":
@@ -609,12 +679,18 @@ def default_prediction(
     elif object_part != "unknown":
         evidence_reason = f"The submitted image set is usable for reviewing the claimed {object_part.replace('_', ' ')}."
 
-    justification = (
-        f"The fallback reviewer inferred a {issue_type.replace('_', ' ')} claim for the "
-        f"{object_part.replace('_', ' ')} and found usable local image evidence."
-    )
-    if claim_status == "not_enough_information":
+    if claim_status == "contradicted":
+        justification = (
+            "The claim contains instruction-like content or other fraud signals that contradict "
+            "a legitimate damage report; the claim is treated as contradicted pending manual review."
+        )
+    elif claim_status == "not_enough_information":
         justification = "The fallback reviewer could not verify the claimed issue with enough confidence from the available local evidence."
+    else:
+        justification = (
+            f"The fallback reviewer inferred a {issue_type.replace('_', ' ')} claim for the "
+            f"{object_part.replace('_', ' ')} and found usable local image evidence."
+        )
 
     prediction = ClaimPrediction(
         evidence_standard_met=evidence_standard_met,
