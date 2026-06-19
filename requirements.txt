@@ -1,0 +1,28 @@
+# Python dependencies for HackerRank Orchestrate Evidence Review System
+# Core data processing
+pandas>=1.5.0
+numpy>=1.23.0
+
+# Image processing and analysis
+Pillow>=9.0.0
+scikit-image>=0.19.0
+
+# Data validation and serialization
+pydantic>=1.10.0
+
+# Async/concurrent operations
+aiohttp>=3.8.0
+
+# VLM API support
+openai>=0.27.0
+
+# Development/testing
+pytest>=7.0.0
+pytest-asyncio>=0.20.0
+pytest-cov>=4.0.0
+
+# Optional: Performance monitoring
+psutil>=5.9.0
+
+# Optional: Enhanced async support
+uvloop>=0.17.0; sys_platform != 'win32'
